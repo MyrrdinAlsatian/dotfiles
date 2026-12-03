@@ -24,6 +24,9 @@ usage() {
   echo "${BOLD}Options:${RESET}"
   echo "  --no-install   Skip dependency installation"
   echo "  --cd           Print worktree path to stdout (use with: cd \"\$(wt-create branch --cd)\")"
+  echo "  --code         Open the completed worktree in VS Code"
+  echo "  --reuse-window Reuse a VS Code window (requires --code)"
+  echo "  --no-port-offset  Skip copied .env port rewriting"
   echo "  --help, -h     Show this help"
   echo ""
   echo "${BOLD}Branch resolution:${RESET}"
@@ -60,16 +63,27 @@ shift
 
 INSTALL_DEPS=true
 CD_MODE=false
+OPEN_CODE=false
+REUSE_WINDOW=false
+NO_PORT_OFFSET=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --no-install) INSTALL_DEPS=false ;;
-    --cd)         CD_MODE=true ;;
-    --help|-h)    usage ;;
+    --no-install)     INSTALL_DEPS=false ;;
+    --cd)             CD_MODE=true ;;
+    --code)           OPEN_CODE=true ;;
+    --reuse-window)   REUSE_WINDOW=true ;;
+    --no-port-offset) NO_PORT_OFFSET=true ;;
+    --help|-h)        usage ;;
     *) error "Unknown option: $1"; usage ;;
   esac
   shift
 done
+
+if $REUSE_WINDOW && ! $OPEN_CODE; then
+  error "--reuse-window requires --code."
+  exit 1
+fi
 
 # When --cd is set, redirect all info output to stderr so only the path
 # goes to stdout (usable with: cd "$(wt-create feature-auth --cd)")
@@ -78,12 +92,38 @@ if $CD_MODE; then
   exec 1>&2   # redirect stdout to stderr
 fi
 
+wt_validate_port_step || exit 1
+wt_require_port_slot_lock || exit 1
+
 # --------------------------------------------------
 # Repo resolution
 # --------------------------------------------------
 
 REPO_ROOT="$(get_repo_root)"
-WORKTREE_PATH="$(get_worktree_path "$BRANCH_NAME" "$REPO_ROOT")"
+if ! git check-ref-format --branch "$BRANCH_NAME" >/dev/null 2>&1; then
+  error "Invalid branch name: $BRANCH_NAME"
+  exit 1
+fi
+
+CALLER_ROOT="$REPO_ROOT"
+PRIMARY_ROOT="$(get_primary_worktree_root)"
+CALLER_HEAD=$(git -C "$CALLER_ROOT" rev-parse HEAD) || {
+  error "Unable to resolve the current checkout's HEAD."
+  exit 1
+}
+
+if wt_registry_find_branch "$BRANCH_NAME" "$PRIMARY_ROOT"; then
+  error "Branch '$BRANCH_NAME' is already checked out at: $WT_LOOKUP_PATH"
+  exit 1
+else
+  lookup_status=$?
+  if [[ "$lookup_status" -ne 1 ]]; then
+    exit 1
+  fi
+fi
+
+WORKTREE_PATH="$(get_new_worktree_path "$BRANCH_NAME" "$PRIMARY_ROOT")"
+WORKTREE_PARENT="${WORKTREE_PATH%/*}"
 
 echo ""
 echo "${BOLD}=== Git Worktree Setup ===${RESET}"
@@ -95,15 +135,35 @@ echo ""
 # Safety checks
 # --------------------------------------------------
 
-if [[ -d "$WORKTREE_PATH" ]]; then
-  error "Directory already exists: $WORKTREE_PATH"
+if [[ -e "$WORKTREE_PATH" || -L "$WORKTREE_PATH" ]]; then
+  error "Destination already exists: $WORKTREE_PATH"
   exit 1
 fi
 
-cd "$REPO_ROOT"
+if [[ -L "$WORKTREE_PARENT" ]]; then
+  error "Sibling worktree directory is a symlink: $WORKTREE_PARENT"
+  exit 1
+elif [[ -e "$WORKTREE_PARENT" && ! -d "$WORKTREE_PARENT" ]]; then
+  error "Sibling worktree path is not a directory: $WORKTREE_PARENT"
+  exit 1
+elif [[ -d "$WORKTREE_PARENT" ]]; then
+  if [[ ! -w "$WORKTREE_PARENT" ]]; then
+    error "Sibling worktree directory is not writable: $WORKTREE_PARENT"
+    exit 1
+  fi
+else
+  PRIMARY_PARENT="${PRIMARY_ROOT%/*}"
+  [[ -n "$PRIMARY_PARENT" ]] || PRIMARY_PARENT="/"
+  if [[ ! -w "$PRIMARY_PARENT" ]]; then
+    error "Parent directory is not writable for new worktrees: $PRIMARY_PARENT"
+    exit 1
+  fi
+fi
 
-# Ensure .worktrees/ is not tracked by git
-ensure_worktrees_excluded "$REPO_ROOT"
+mkdir -p "$WORKTREE_PARENT" || {
+  error "Unable to create sibling worktree directory: $WORKTREE_PARENT"
+  exit 1
+}
 
 # --------------------------------------------------
 # Branch resolution + worktree creation
@@ -111,19 +171,35 @@ ensure_worktrees_excluded "$REPO_ROOT"
 
 step "Resolving branch '$BRANCH_NAME'..."
 
-if branch_exists_locally "$BRANCH_NAME"; then
+if git -C "$CALLER_ROOT" show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
   info "Branch exists locally → checking out"
-  git worktree add "$WORKTREE_PATH" "$BRANCH_NAME"
+  git -C "$CALLER_ROOT" worktree add "$WORKTREE_PATH" "$BRANCH_NAME"
 
-elif branch_exists_on_origin "$BRANCH_NAME"; then
+elif git -C "$CALLER_ROOT" ls-remote --exit-code --heads origin "$BRANCH_NAME" &>/dev/null; then
   info "Branch found on origin → fetching and tracking"
-  git fetch origin "$BRANCH_NAME"
-  git worktree add --track -b "$BRANCH_NAME" "$WORKTREE_PATH" "origin/$BRANCH_NAME"
+  git -C "$CALLER_ROOT" fetch origin "$BRANCH_NAME"
+  git -C "$CALLER_ROOT" worktree add --track -b "$BRANCH_NAME" "$WORKTREE_PATH" "origin/$BRANCH_NAME"
 
 else
   info "Branch does not exist → creating from HEAD"
-  git worktree add -b "$BRANCH_NAME" "$WORKTREE_PATH"
+  git -C "$CALLER_ROOT" worktree add -b "$BRANCH_NAME" "$WORKTREE_PATH" "$CALLER_HEAD"
 fi
+
+wt_acquire_port_slot_lock "$PRIMARY_ROOT" || exit 1
+trap 'wt_release_port_slot_lock || true' EXIT
+WT_SLOT=$(allocate_worktree_slot "$WORKTREE_PATH" "$PRIMARY_ROOT") || exit 1
+WT_PORT_OFFSET=$(decimal_multiply_small "$WT_PORT_STEP_VALUE" "$WT_SLOT") || {
+  error "Unable to calculate worktree port offset."
+  exit 1
+}
+WT_SLOT_FILE=$(get_worktree_slot_file "$WORKTREE_PATH") || exit 1
+printf '%s\n' "$WT_SLOT" > "$WT_SLOT_FILE" || {
+  error "Unable to store worktree slot: $WT_SLOT_FILE"
+  exit 1
+}
+wt_release_port_slot_lock || exit 1
+trap - EXIT
+info "Worktree slot: $WT_SLOT (port offset $WT_PORT_OFFSET)"
 
 success "Worktree created at $WORKTREE_PATH"
 echo ""
@@ -197,17 +273,37 @@ fi
 
 step "Setting up environment files..."
 
-ENV_COPIED=false
-while IFS= read -r -d '' file; do
+COPIED_ENV_FILES=()
+exec {find_fd}< <(find . -type f -name ".env.example" -print0 2>/dev/null)
+find_pid=$!
+while IFS= read -r -d '' -u "$find_fd" file; do
   target="${file%.example}"
-  if [[ ! -f "$target" ]]; then
+  if [[ ! -e "$target" && ! -L "$target" ]]; then
     cp "$file" "$target"
     info "Created $target"
-    ENV_COPIED=true
+    COPIED_ENV_FILES+=("$target")
   fi
-done < <(find . -type f -name ".env.example" -print0 2>/dev/null)
+done
+exec {find_fd}<&-
+if ! wait "$find_pid"; then
+  error "Unable to find .env.example files."
+  exit 1
+fi
 
-$ENV_COPIED || info "No .env.example files found"
+if ((${#COPIED_ENV_FILES[@]} == 0)); then
+  info "No .env.example files copied"
+fi
+echo ""
+
+# --------------------------------------------------
+# Worktree port slot and copied environment offsets
+# --------------------------------------------------
+
+if ! $NO_PORT_OFFSET; then
+  for env_file in "${COPIED_ENV_FILES[@]}"; do
+    rewrite_env_file_with_port_offset "$env_file" "$WT_PORT_OFFSET" || exit 1
+  done
+fi
 echo ""
 
 # --------------------------------------------------
@@ -231,9 +327,27 @@ fi
 # --------------------------------------------------
 
 if [[ -f ".worktree-setup.sh" ]]; then
+  WT_BRANCH="$BRANCH_NAME"
+  WT_PATH="$WORKTREE_PATH"
+  WT_PRIMARY_ROOT="$PRIMARY_ROOT"
+  export WT_SLOT WT_PORT_OFFSET WT_BRANCH WT_PATH WT_PRIMARY_ROOT
   step "Running project hook (.worktree-setup.sh)..."
   bash .worktree-setup.sh
   echo ""
+fi
+
+# --------------------------------------------------
+# Optional VS Code opening
+# --------------------------------------------------
+
+if $OPEN_CODE; then
+  if open_in_vscode "$WORKTREE_PATH" "$REUSE_WINDOW" "$CD_MODE"; then
+    :
+  else
+    editor_status=$?
+    error "Worktree creation succeeded, but opening in VS Code failed."
+    exit "$editor_status"
+  fi
 fi
 
 # --------------------------------------------------

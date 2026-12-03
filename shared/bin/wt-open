@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# --------------------------------------------------
+# wt-open — Open a registered worktree in VS Code
+# --------------------------------------------------
+
+# shellcheck source=_wt-lib.sh
+source "$(dirname "$0")/_wt-lib.sh"
+
+usage() {
+  echo ""
+  echo "${BOLD}wt-open${RESET} — Open a worktree in VS Code"
+  echo ""
+  echo "${BOLD}Usage:${RESET}"
+  echo "  wt-open [<branch>] [--reuse-window]"
+  echo "  wt open  [<branch>] [--reuse-window]"
+  echo ""
+  echo "${BOLD}Description:${RESET}"
+  echo "  Open a registered branch, or the current checkout when no branch is given."
+  echo ""
+  echo "${BOLD}Options:${RESET}"
+  echo "  --reuse-window  Reuse an existing VS Code window"
+  echo "  --help, -h      Show this help"
+  echo ""
+  exit 1
+}
+
+BRANCH_NAME=''
+REUSE_WINDOW=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --reuse-window) REUSE_WINDOW=true ;;
+    --help|-h)      usage ;;
+    -*)
+      error "Unknown option: $1"
+      usage
+      ;;
+    *)
+      if [[ -n "$BRANCH_NAME" ]]; then
+        error "Only one branch may be specified."
+        usage
+      fi
+      BRANCH_NAME="$1"
+      ;;
+  esac
+  shift
+done
+
+REPO_ROOT=$(get_repo_root)
+if [[ -z "$BRANCH_NAME" ]]; then
+  WORKTREE_PATH="$REPO_ROOT"
+else
+  if wt_registry_find_branch "$BRANCH_NAME" "$REPO_ROOT"; then
+    WORKTREE_PATH="$WT_LOOKUP_PATH"
+  else
+    lookup_status=$?
+    if [[ "$lookup_status" -ne 1 ]]; then
+      exit 1
+    fi
+    error "Worktree for branch '$BRANCH_NAME' not found in Git registry."
+    exit 1
+  fi
+fi
+
+if [[ ! -d "$WORKTREE_PATH" ]]; then
+  error "Registered worktree is unavailable: $WORKTREE_PATH"
+  exit 1
+fi
+
+if open_in_vscode "$WORKTREE_PATH" "$REUSE_WINDOW"; then
+  exit 0
+else
+  open_status=$?
+  exit "$open_status"
+fi

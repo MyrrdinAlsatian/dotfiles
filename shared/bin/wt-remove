@@ -52,13 +52,27 @@ done
 # --------------------------------------------------
 
 REPO_ROOT="$(get_repo_root)"
-WORKTREE_PATH="$(get_worktree_path "$BRANCH_NAME" "$REPO_ROOT")"
 CURRENT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+WORKTREE_PATH=''
+WORKTREE_FOUND=false
+if wt_registry_find_branch "$BRANCH_NAME" "$REPO_ROOT"; then
+  WORKTREE_PATH="$WT_LOOKUP_PATH"
+  WORKTREE_FOUND=true
+else
+  lookup_status=$?
+  if [[ "$lookup_status" -ne 1 ]]; then
+    exit 1
+  fi
+fi
 
 echo ""
 echo "${BOLD}=== Remove Worktree ===${RESET}"
 info "Branch:   $BRANCH_NAME"
-info "Worktree: $WORKTREE_PATH"
+if $WORKTREE_FOUND; then
+  info "Worktree: $WORKTREE_PATH"
+else
+  info "Worktree: (not registered)"
+fi
 echo ""
 
 # --------------------------------------------------
@@ -70,13 +84,23 @@ if [[ "$CURRENT_BRANCH" == "$BRANCH_NAME" ]]; then
   exit 1
 fi
 
-cd "$REPO_ROOT"
+if $WORKTREE_FOUND; then
+  PRIMARY_ROOT=$(get_primary_worktree_root) || exit 1
+  if [[ "$WORKTREE_PATH" == "$REPO_ROOT" ]]; then
+    error "Cannot remove the caller's current worktree: $WORKTREE_PATH"
+    exit 1
+  fi
+  if [[ "$WORKTREE_PATH" == "$PRIMARY_ROOT" ]]; then
+    error "Cannot remove the primary worktree: $WORKTREE_PATH"
+    exit 1
+  fi
+fi
 
 # --------------------------------------------------
 # Remove the worktree directory
 # --------------------------------------------------
 
-if git worktree list --porcelain | grep -q "^worktree $WORKTREE_PATH$"; then
+if $WORKTREE_FOUND; then
   step "Removing worktree at $WORKTREE_PATH..."
   if $FORCE; then
     git worktree remove --force "$WORKTREE_PATH"
@@ -84,11 +108,8 @@ if git worktree list --porcelain | grep -q "^worktree $WORKTREE_PATH$"; then
     git worktree remove "$WORKTREE_PATH"
   fi
   success "Worktree removed"
-elif [[ -d "$WORKTREE_PATH" ]]; then
-  warn "Directory exists but is not a registered worktree: $WORKTREE_PATH"
-  warn "Remove it manually if needed."
 else
-  warn "No worktree found at $WORKTREE_PATH — skipping worktree removal"
+  info "No registered worktree found for '$BRANCH_NAME' — skipping worktree removal"
 fi
 
 echo ""

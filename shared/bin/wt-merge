@@ -59,34 +59,60 @@ done
 # Resolve paths
 # --------------------------------------------------
 
-REPO_ROOT="$(get_repo_root)"
-WORKTREE_PATH="$(get_worktree_path "$BRANCH_NAME" "$REPO_ROOT")"
-DEFAULT_BRANCH="$(get_default_branch)"
+PRIMARY_ROOT="$(get_primary_worktree_root)"
+DEFAULT_BRANCH="$(get_default_branch "$PRIMARY_ROOT")"
+WORKTREE_PATH=''
+WORKTREE_FOUND=false
+if wt_registry_find_branch "$BRANCH_NAME" "$PRIMARY_ROOT"; then
+  WORKTREE_PATH="$WT_LOOKUP_PATH"
+  WORKTREE_FOUND=true
+else
+  lookup_status=$?
+  if [[ "$lookup_status" -ne 1 ]]; then
+    exit 1
+  fi
+fi
 
 echo ""
 echo "${BOLD}=== Merge Worktree ===${RESET}"
 info "Branch:         $BRANCH_NAME"
 info "Default branch: $DEFAULT_BRANCH"
-info "Worktree:       $WORKTREE_PATH"
+if $WORKTREE_FOUND; then
+  info "Worktree:       $WORKTREE_PATH"
+else
+  info "Worktree:       (not registered)"
+fi
 echo ""
 
 # --------------------------------------------------
 # Verify the branch exists
 # --------------------------------------------------
 
-if ! branch_exists_locally "$BRANCH_NAME"; then
+if ! git -C "$PRIMARY_ROOT" show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
   error "Branch '$BRANCH_NAME' does not exist locally."
   exit 1
 fi
 
-cd "$REPO_ROOT"
+if $WORKTREE_FOUND && [[ "$WT_LOOKUP_LOCKED" == true ]]; then
+  error "Cannot merge while target worktree is locked: $WORKTREE_PATH"
+  exit 1
+fi
+
+PRIMARY_STATUS=$(git -C "$PRIMARY_ROOT" status --porcelain) || {
+  error "Unable to inspect the primary checkout: $PRIMARY_ROOT"
+  exit 1
+}
+if [[ -n "$PRIMARY_STATUS" ]]; then
+  error "Cannot merge while the primary checkout has uncommitted changes: $PRIMARY_ROOT"
+  exit 1
+fi
 
 # --------------------------------------------------
 # Switch to default branch
 # --------------------------------------------------
 
 step "Switching to '$DEFAULT_BRANCH'..."
-git checkout "$DEFAULT_BRANCH"
+git -C "$PRIMARY_ROOT" checkout "$DEFAULT_BRANCH"
 success "On branch '$DEFAULT_BRANCH'"
 echo ""
 
@@ -95,7 +121,7 @@ echo ""
 # --------------------------------------------------
 
 step "Merging '$BRANCH_NAME' into '$DEFAULT_BRANCH'..."
-git merge "${MERGE_FLAGS[@]}" "$BRANCH_NAME"
+git -C "$PRIMARY_ROOT" merge "${MERGE_FLAGS[@]}" "$BRANCH_NAME"
 success "Merged '$BRANCH_NAME' → '$DEFAULT_BRANCH'"
 echo ""
 
@@ -103,9 +129,9 @@ echo ""
 # Remove the worktree
 # --------------------------------------------------
 
-if git worktree list --porcelain | grep -q "^worktree $WORKTREE_PATH$"; then
+if $WORKTREE_FOUND; then
   step "Removing worktree at $WORKTREE_PATH..."
-  git worktree remove "$WORKTREE_PATH"
+  git -C "$PRIMARY_ROOT" worktree remove "$WORKTREE_PATH"
   success "Worktree removed"
   echo ""
 else
@@ -118,7 +144,7 @@ fi
 # --------------------------------------------------
 
 step "Deleting branch '$BRANCH_NAME'..."
-git branch -d "$BRANCH_NAME"
+git -C "$PRIMARY_ROOT" branch -d "$BRANCH_NAME"
 success "Branch '$BRANCH_NAME' deleted"
 echo ""
 
@@ -126,7 +152,7 @@ echo ""
 # Prune stale refs
 # --------------------------------------------------
 
-git worktree prune
+git -C "$PRIMARY_ROOT" worktree prune
 
 echo "${BOLD}=== Done ===${RESET}"
 success "Merged and cleaned up '$BRANCH_NAME'"

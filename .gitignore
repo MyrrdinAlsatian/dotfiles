@@ -83,3 +83,6 @@ sessions/
 # Git credential cache
 .git-credentials
 .git-credential-cache/
+
+git/.gitconfig-github
+git/.gitconfig-gitlab

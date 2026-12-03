@@ -35,12 +35,24 @@ case "$BRANCH" in
 esac
 
 REPO_ROOT=$(get_repo_root)
-WORKTREE_PATH=$(get_worktree_path "$BRANCH" "$REPO_ROOT")
-
-if [[ ! -d "$WORKTREE_PATH" ]]; then
-  error "Worktree for branch '$BRANCH' not found"
+if wt_registry_find_branch "$BRANCH" "$REPO_ROOT"; then
+  WORKTREE_PATH="$WT_LOOKUP_PATH"
+else
+  lookup_status=$?
+  if [[ "$lookup_status" -ne 1 ]]; then
+    exit 1
+  fi
+  error "Worktree for branch '$BRANCH' not found in Git registry."
   exit 1
 fi
+
+if [[ ! -d "$WORKTREE_PATH" ]]; then
+  error "Registered worktree for branch '$BRANCH' is unavailable: $WORKTREE_PATH"
+  exit 1
+fi
+
+PRIMARY_ROOT=$(get_primary_worktree_root) || exit 1
+WORKTREE_SLOT=$(get_worktree_slot "$WORKTREE_PATH" "$PRIMARY_ROOT") || exit 1
 
 cd "$WORKTREE_PATH"
 
@@ -49,6 +61,7 @@ echo "${BOLD}=== Worktree Information ===${RESET}"
 echo ""
 info "Branch:        $BRANCH"
 info "Path:          $WORKTREE_PATH"
+info "Slot:          $WORKTREE_SLOT"
 echo ""
 
 # Current HEAD

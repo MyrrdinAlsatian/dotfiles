@@ -27,25 +27,24 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO_ROOT="$(get_repo_root)"
-cd "$REPO_ROOT"
+wt_registry_load "$REPO_ROOT" || exit 1
 
 echo ""
 echo "${BOLD}=== Git Worktrees ===${RESET}"
 echo ""
 
-git worktree list --porcelain | awk '
-  /^worktree / { path=$2 }
-  /^branch /   { branch=substr($2, index($2,"refs/heads/")+11) }
-  /^HEAD /     { head=substr($2,1,7) }
-  /^$/         {
-    if (path != "") {
-      printf "  %-40s  %s  %s\n", path, head, branch
-      path=""; branch=""; head=""
-    }
-  }
-  END {
-    if (path != "") printf "  %-40s  %s  %s\n", path, head, branch
-  }
-'
+for index in "${!WT_RECORD_PATHS[@]}"; do
+  if [[ "${WT_RECORD_REFS[index]}" == refs/heads/* ]]; then
+    branch_label="${WT_RECORD_BRANCHES[index]}"
+  elif [[ "${WT_RECORD_BARE[index]}" == true ]]; then
+    branch_label="bare"
+  else
+    branch_label="detached"
+  fi
+  printf '  %-40s  %.7s  %s\n' \
+    "${WT_RECORD_PATHS[index]}" \
+    "${WT_RECORD_HEADS[index]}" \
+    "$branch_label"
+done
 
 echo ""

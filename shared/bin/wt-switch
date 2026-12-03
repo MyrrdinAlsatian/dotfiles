@@ -18,7 +18,7 @@ usage() {
   echo ""
   echo "${BOLD}Description:${RESET}"
   echo "  Print the path of an existing worktree to allow switching to it."
-  echo "  Use with: cd \"\$(wt switch <branch>)\""
+  echo "  Use with: dir=\$(wt switch <branch> --cd) && cd \"\$dir\""
   echo ""
   echo "${BOLD}Options:${RESET}"
   echo "  --cd           Print only the path (for use with: cd \"\$(wt switch --cd)\")"
@@ -28,7 +28,7 @@ usage() {
   echo "${BOLD}Examples:${RESET}"
   echo "  wt switch                    # Interactive mode if fzf is available"
   echo "  wt switch my-feature         # Switch to specific worktree"
-  echo "  cd \"\$(wt switch my-feature --cd)\"  # For shell function integration"
+  echo "  dir=\$(wt switch my-feature --cd) && cd \"\$dir\""
   echo ""
   exit 1
 }
@@ -57,57 +57,79 @@ done
 # --------------------------------------------------
 
 REPO_ROOT=$(get_repo_root)
+if $CD_MODE; then
+  exec 3>&1
+  exec 1>&2
+fi
 
-# If no branch specified or --pick is set, use interactive mode
+wt_registry_load "$REPO_ROOT" || exit 1
+
 if [[ -z "$BRANCH" ]] || $PICK_MODE; then
-  # Try to use fzf for interactive selection
   if command -v fzf &>/dev/null; then
     step "Select a worktree:"
-    BRANCH=$(cd "$REPO_ROOT" && git worktree list --porcelain | awk '/^worktree / { path=$2 } /^branch / { branch=substr($2, index($2,"refs/heads/")+11); print branch " (" path ")" }' | fzf --no-multi --preview 'echo {}' | awk '{print $1}') || {
+    selection=$(
+      for index in "${!WT_RECORD_PATHS[@]}"; do
+        if [[ "${WT_RECORD_REFS[index]}" == refs/heads/* ]]; then
+          printf '%s\t%s\n' "${WT_RECORD_BRANCHES[index]}" "${WT_RECORD_PATHS[index]}"
+        fi
+      done | fzf --no-multi --preview 'echo {}' | cut -f1
+    ) || {
       error "No worktree selected"
       exit 1
     }
-  else
-    # Fallback: list available worktrees
-    if [[ -z "$BRANCH" ]]; then
-      error "No branch specified and fzf not available"
-      info "Available worktrees:"
-      if [[ -d "$REPO_ROOT/.worktrees" ]]; then
-        cd "$REPO_ROOT"
-        git worktree list --porcelain | awk '/^worktree / { path=$2 } /^branch / { branch=substr($2, index($2,"refs/heads/")+11); printf "  %s\n", branch }'
-      else
-        echo "  (none)"
-      fi
-      echo ""
-      echo "Usage: wt switch <branch>"
+    if [[ -z "$selection" ]]; then
+      error "No worktree selected"
       exit 1
     fi
+    BRANCH="$selection"
+  elif [[ -z "$BRANCH" ]]; then
+    error "No branch specified and fzf not available"
+    info "Available worktrees:"
+    if ((${#WT_RECORD_PATHS[@]} == 0)); then
+      echo "  (none)"
+    else
+      for index in "${!WT_RECORD_PATHS[@]}"; do
+        if [[ "${WT_RECORD_REFS[index]}" == refs/heads/* ]]; then
+          printf '  %s (%s)\n' "${WT_RECORD_BRANCHES[index]}" "${WT_RECORD_PATHS[index]}"
+        else
+          printf '  detached (%s)\n' "${WT_RECORD_PATHS[index]}"
+        fi
+      done
+    fi
+    echo ""
+    echo "Usage: wt switch <branch>"
+    exit 1
   fi
 fi
 
-WORKTREE_PATH=$(get_worktree_path "$BRANCH" "$REPO_ROOT")
-
-# Check if the worktree exists
-if [[ ! -d "$WORKTREE_PATH" ]]; then
-  error "Worktree for branch '$BRANCH' not found at: $WORKTREE_PATH"
-  info "Available worktrees:"
-  if [[ -d "$REPO_ROOT/.worktrees" ]]; then
-    cd "$REPO_ROOT"
-    git worktree list --porcelain | awk '/^worktree / { path=$2 } /^branch / { branch=substr($2, index($2,"refs/heads/")+11); printf "  %s\n", branch }'
-  else
-    echo "  (none)"
+if wt_registry_find_branch "$BRANCH" "$REPO_ROOT"; then
+  WORKTREE_PATH="$WT_LOOKUP_PATH"
+else
+  lookup_status=$?
+  if [[ "$lookup_status" -ne 1 ]]; then
+    exit 1
   fi
+  error "Worktree for branch '$BRANCH' not found in Git registry."
+  info "Available worktrees:"
+  for index in "${!WT_RECORD_PATHS[@]}"; do
+    if [[ "${WT_RECORD_REFS[index]}" == refs/heads/* ]]; then
+      printf '  %s (%s)\n' "${WT_RECORD_BRANCHES[index]}" "${WT_RECORD_PATHS[index]}"
+    else
+      printf '  detached (%s)\n' "${WT_RECORD_PATHS[index]}"
+    fi
+  done
   exit 1
 fi
 
-# Check if it's still a valid worktree
-if ! git worktree list | grep -q "$WORKTREE_PATH"; then
-  warn "Worktree directory exists but is not registered. You may need to run: wt clean"
+if [[ ! -d "$WORKTREE_PATH" ]]; then
+  error "Registered worktree for branch '$BRANCH' is unavailable: $WORKTREE_PATH"
   exit 1
 fi
 
 # Print the path so it can be used with cd
 if ! $CD_MODE; then
   success "Ready to switch to branch '$BRANCH'"
+  echo "$WORKTREE_PATH"
+else
+  echo "$WORKTREE_PATH" >&3
 fi
-echo "$WORKTREE_PATH"

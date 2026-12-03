@@ -7,19 +7,12 @@ set -euo pipefail
 # Usage: wt <command> [args]
 #
 # Since 'cd' cannot propagate from a sub-process to the calling shell,
-# add the following shell function to your .zshrc / .bashrc to get
-# seamless directory switching:
-#
-#   wt() {
-#     local dir
-#     dir=$(wt-create "$@" 2>&1 >/dev/tty) && cd "$dir"
-#   }
-#
-# Or, for the full CLI:
+# add the following shell function to your .zshrc / .bashrc:
 #
 #   wt() {
 #     case "$1" in
-#       create) shift; local dir; dir=$(wt-create "$@" 2>&1 >/dev/tty) && cd "$dir" ;;
+#       create) shift; local dir; dir=$(wt-create "$@" --cd) && cd "$dir" ;;
+#       switch) shift; local dir; dir=$(wt-switch "$@" --cd) && cd "$dir" ;;
 #       *)      command wt "$@" ;;
 #     esac
 #   }
@@ -27,7 +20,6 @@ set -euo pipefail
 
 # shellcheck source=_wt-lib.sh
 source "$(dirname "$0")/_wt-lib.sh"
-
 
 usage() {
   echo ""
@@ -37,6 +29,7 @@ usage() {
   echo "  wt create  <branch> [options]   Create a worktree for <branch>"
   echo "  wt list                         List all worktrees"
   echo "  wt switch  [<branch>]           Switch to a worktree (interactive if no branch)"
+  echo "  wt open    [<branch>] [--reuse-window]  Open a worktree in VS Code"
   echo "  wt status  [<branch>]           Show status of worktrees"
   echo "  wt info    <branch>             Show detailed info about a worktree"
   echo "  wt diff    <branch1> [<branch2>] Compare branches"
@@ -56,6 +49,7 @@ case "$CMD" in
   create)  exec "$(dirname "$0")/wt-create" "$@" ;;
   list)    exec "$(dirname "$0")/wt-list"   "$@" ;;
   switch)  exec "$(dirname "$0")/wt-switch" "$@" ;;
+  open)    exec "$(dirname "$0")/wt-open"   "$@" ;;
   status)  exec "$(dirname "$0")/wt-status" "$@" ;;
   info)    exec "$(dirname "$0")/wt-info"   "$@" ;;
   diff)    exec "$(dirname "$0")/wt-diff"   "$@" ;;
@@ -65,4 +59,3 @@ case "$CMD" in
   --help|-h|help) usage ;;
   *) usage ;;
 esac
-
