@@ -35,18 +35,23 @@ export MANPAGER='less -s -M +Gg'
 [ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH"
 [ -d "$HOME/bin" ] && export PATH="$HOME/bin:$PATH"
 
-# Add dotfiles bin directory (now inside shared)
-[ -d "$HOME/.dotfiles/shared/bin" ] && export PATH="$HOME/.dotfiles/shared/bin:$PATH"
+# Add dotfiles bin directory - detect DOTFILES if not already set
+if [ -z "$DOTFILES" ]; then
+    EXPORTS_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]:-${(%):-%x}}")")"
+    export DOTFILES="$(dirname "$EXPORTS_DIR")"
+fi
+[ -d "$DOTFILES/shared/bin" ] && export PATH="$DOTFILES/shared/bin:$PATH"
 
 # Development tools
 # Node.js
-export NPM_CONFIG_PREFIX="$HOME/.npm-global"
-[ -d "$NPM_CONFIG_PREFIX/bin" ] && export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"
+# export NPM_CONFIG_PREFIX="$HOME/.npm-global"
+# [ -d "$NPM_CONFIG_PREFIX/bin" ] && export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"
 
 # Go
 export GOPATH="$HOME/go"
+export GOMODCACHE="$GOPATH/pkg/mod"
+[ -d "/usr/local/go/bin" ] && export PATH="/usr/local/go/bin:$PATH"
 [ -d "$GOPATH/bin" ] && export PATH="$GOPATH/bin:$PATH"
-
 # Rust
 [ -d "$HOME/.cargo/bin" ] && export PATH="$HOME/.cargo/bin:$PATH"
 

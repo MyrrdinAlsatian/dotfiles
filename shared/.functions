@@ -134,7 +134,7 @@ myip2() {
     echo
 }
 
-# Get local IP address with extended options
+# Get local IP address
 localip() {
     local verbose=false
     local ipv6=false
@@ -348,6 +348,7 @@ gitup() {
 }
 
 # Git pull request info
+
 git-pr-info() {
   # Si aucun argument n'est fourni, on utilise le comportement par défaut
   if [ $# -eq 0 ] || [[ "$1" == "--copy" ]]; then
@@ -417,6 +418,13 @@ git-pr-info() {
     echo "$OUTPUT"
   fi
 }
+
+# Allow php switch version
+phpuse() {
+  sudo update-alternatives --set php /usr/bin/php$1
+  php -v
+}
+
 # Security / SSH / GPG
 
 generate_ssh_key() {
@@ -503,7 +511,6 @@ listdefs() {
         echo "Functions file not found: $func_file"
     fi
 }
-
 # System Monitoring
 
 # Check memory usage
@@ -588,12 +595,6 @@ git-find-branch() {
     echo ""
     echo "Remote branches matching '$1':"
     git branch -r | grep "$1"
-}
-
-# Make php version switch
-phpuse() {
-  sudo update-alternatives --set php /usr/bin/php$1
-  php -v
 }
 
 

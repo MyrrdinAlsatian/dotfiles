@@ -579,6 +579,54 @@ branch_exists_on_origin() {
   git ls-remote --exit-code --heads origin "$1" &>/dev/null
 }
 
+# Resolve a local or origin branch to an unambiguous commit ref.
+resolve_worktree_base_ref() {
+  local branch_name="$1"
+  local repo_root="$2"
+  local ref
+
+  if ! git -C "$repo_root" check-ref-format --branch "$branch_name" >/dev/null 2>&1; then
+    error "Invalid base branch name: $branch_name"
+    return 1
+  fi
+
+  if [[ "$branch_name" == origin/* ]]; then
+    ref="refs/remotes/$branch_name"
+  elif git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch_name"; then
+    ref="refs/heads/$branch_name"
+  else
+    ref="refs/remotes/origin/$branch_name"
+  fi
+
+  if ! git -C "$repo_root" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null; then
+    error "Base branch '$branch_name' was not found locally or on origin."
+    return 1
+  fi
+  printf '%s\n' "$ref"
+}
+
+# Resolve origin/HEAD first, then fall back to a local main or master branch.
+get_repository_default_base_ref() {
+  local repo_root="$1"
+  local ref
+
+  if ref=$(git -C "$repo_root" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) &&
+    [[ "$ref" == refs/remotes/origin/* ]] &&
+    git -C "$repo_root" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null; then
+    printf '%s\n' "$ref"
+    return 0
+  fi
+
+  if git -C "$repo_root" show-ref --verify --quiet refs/heads/main; then
+    printf 'refs/heads/main\n'
+  elif git -C "$repo_root" show-ref --verify --quiet refs/heads/master; then
+    printf 'refs/heads/master\n'
+  else
+    error "Unable to determine the repository default branch from origin/HEAD, main, or master."
+    return 1
+  fi
+}
+
 # Return the default branch (main or master).
 get_default_branch() {
   local repo_root="${1:-.}"

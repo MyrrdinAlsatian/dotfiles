@@ -24,6 +24,8 @@ usage() {
   echo "${BOLD}Options:${RESET}"
   echo "  --no-install   Skip dependency installation"
   echo "  --cd           Print worktree path to stdout (use with: cd \"\$(wt-create branch --cd)\")"
+  echo "  --base <branch> Start a new branch from this local or origin branch"
+  echo "  --base-default  Start from origin/HEAD, or local main/master"
   echo "  --code         Open the completed worktree in VS Code"
   echo "  --reuse-window Reuse a VS Code window (requires --code)"
   echo "  --no-port-offset  Skip copied .env port rewriting"
@@ -32,7 +34,9 @@ usage() {
   echo "${BOLD}Branch resolution:${RESET}"
   echo "  Exists locally         → checkout"
   echo "  Exists on origin only  → checkout tracking remote branch"
-  echo "  Does not exist         → create new branch from HEAD"
+  echo "  New branch base        → --base, --base-default, worktree.defaultBase, then current HEAD"
+  echo "  Base options only apply when creating a new branch"
+  echo "  Configure default      → git config --local worktree.defaultBase <branch>"
   echo ""
   echo "${BOLD}Dependency detection:${RESET}"
   echo "  pnpm-lock.yaml → pnpm install"
@@ -66,11 +70,24 @@ CD_MODE=false
 OPEN_CODE=false
 REUSE_WINDOW=false
 NO_PORT_OFFSET=false
+BASE_BRANCH=''
+BASE_OPTION_SET=false
+BASE_DEFAULT_OPTION=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-install)     INSTALL_DEPS=false ;;
     --cd)             CD_MODE=true ;;
+    --base)
+      if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+        error "--base requires a branch name."
+        exit 1
+      fi
+      BASE_BRANCH="$2"
+      BASE_OPTION_SET=true
+      shift
+      ;;
+    --base-default) BASE_DEFAULT_OPTION=true ;;
     --code)           OPEN_CODE=true ;;
     --reuse-window)   REUSE_WINDOW=true ;;
     --no-port-offset) NO_PORT_OFFSET=true ;;
@@ -79,6 +96,11 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if $BASE_OPTION_SET && $BASE_DEFAULT_OPTION; then
+  error "Use either --base or --base-default, not both."
+  exit 1
+fi
 
 if $REUSE_WINDOW && ! $OPEN_CODE; then
   error "--reuse-window requires --code."
@@ -119,6 +141,43 @@ else
   lookup_status=$?
   if [[ "$lookup_status" -ne 1 ]]; then
     exit 1
+  fi
+fi
+
+TARGET_BRANCH_LOCAL=false
+TARGET_BRANCH_REMOTE=false
+if git -C "$CALLER_ROOT" show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
+  TARGET_BRANCH_LOCAL=true
+elif git -C "$CALLER_ROOT" ls-remote --exit-code --heads origin "$BRANCH_NAME" &>/dev/null; then
+  TARGET_BRANCH_REMOTE=true
+fi
+
+if $BASE_OPTION_SET || $BASE_DEFAULT_OPTION; then
+  if $TARGET_BRANCH_LOCAL || $TARGET_BRANCH_REMOTE; then
+    error "Base options apply only when creating a new branch; '$BRANCH_NAME' already exists."
+    exit 1
+  fi
+fi
+
+BASE_REF=''
+if $BASE_OPTION_SET; then
+  BASE_REF=$(resolve_worktree_base_ref "$BASE_BRANCH" "$PRIMARY_ROOT") || exit 1
+elif $BASE_DEFAULT_OPTION; then
+  BASE_REF=$(get_repository_default_base_ref "$PRIMARY_ROOT") || exit 1
+elif ! $TARGET_BRANCH_LOCAL && ! $TARGET_BRANCH_REMOTE; then
+  CONFIGURED_BASE=''
+  if CONFIGURED_BASE=$(git -C "$PRIMARY_ROOT" config --local --get worktree.defaultBase 2>/dev/null); then
+    if [[ -z "$CONFIGURED_BASE" ]]; then
+      error "Configured worktree.defaultBase is empty."
+      exit 1
+    fi
+    BASE_REF=$(resolve_worktree_base_ref "$CONFIGURED_BASE" "$PRIMARY_ROOT") || exit 1
+  else
+    config_status=$?
+    if [[ "$config_status" -ne 1 ]]; then
+      error "Unable to read worktree.defaultBase from local Git config."
+      exit 1
+    fi
   fi
 fi
 
@@ -171,18 +230,23 @@ mkdir -p "$WORKTREE_PARENT" || {
 
 step "Resolving branch '$BRANCH_NAME'..."
 
-if git -C "$CALLER_ROOT" show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
+if $TARGET_BRANCH_LOCAL; then
   info "Branch exists locally → checking out"
   git -C "$CALLER_ROOT" worktree add "$WORKTREE_PATH" "$BRANCH_NAME"
 
-elif git -C "$CALLER_ROOT" ls-remote --exit-code --heads origin "$BRANCH_NAME" &>/dev/null; then
+elif $TARGET_BRANCH_REMOTE; then
   info "Branch found on origin → fetching and tracking"
   git -C "$CALLER_ROOT" fetch origin "$BRANCH_NAME"
   git -C "$CALLER_ROOT" worktree add --track -b "$BRANCH_NAME" "$WORKTREE_PATH" "origin/$BRANCH_NAME"
 
 else
-  info "Branch does not exist → creating from HEAD"
-  git -C "$CALLER_ROOT" worktree add -b "$BRANCH_NAME" "$WORKTREE_PATH" "$CALLER_HEAD"
+  if [[ -n "$BASE_REF" ]]; then
+    info "Branch does not exist → creating from base '$BASE_BRANCH'"
+    git -C "$CALLER_ROOT" worktree add -b "$BRANCH_NAME" "$WORKTREE_PATH" "$BASE_REF"
+  else
+    info "Branch does not exist → creating from HEAD"
+    git -C "$CALLER_ROOT" worktree add -b "$BRANCH_NAME" "$WORKTREE_PATH" "$CALLER_HEAD"
+  fi
 fi
 
 wt_acquire_port_slot_lock "$PRIMARY_ROOT" || exit 1
